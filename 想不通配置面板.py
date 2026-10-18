@@ -611,7 +611,13 @@ class App(ctk.CTk):
             except Exception as e:
                 messagebox.showerror("启动失败", str(e))
                 return None
-            self.log_queue.put((kind, f"—— 已启动 {os.path.basename(exe)}（PID {proc.pid}）——"))
+            self.log_queue.put(
+                (
+                    kind,
+                    f"—— 已启动 {os.path.basename(exe)}（PID {proc.pid}）——\n"
+                    f"—— 正在解压启动，约 10~15 秒后开始输出，请稍候 ——",
+                )
+            )
             threading.Thread(target=self._reader, args=(proc, kind), daemon=True).start()
             return proc
 
@@ -677,7 +683,7 @@ class App(ctk.CTk):
         self.hw_proc = proc
         self.hw_run_btn.configure(state="disabled")
         self.hw_stop_btn.configure(state="normal")
-        self._set_status("刷作业脚本运行中…（浏览器会自动打开）")
+        self._set_status("刷作业脚本运行中…（首次启动解压约 10 秒，随后逐题刷新日志）")
 
     def _stop_hw(self):
         if self.hw_proc and self.hw_proc.poll() is None:
@@ -750,7 +756,7 @@ class App(ctk.CTk):
         self.exam_proc = proc
         self.exam_btn.configure(state="disabled")
         self.exam_stop_btn.configure(state="normal")
-        self._set_status("刷考试运行中…答完请手动检查提交")
+        self._set_status("刷考试运行中…（首次启动解压约 10 秒）答完请手动检查提交")
 
     def _stop_exam(self):
         if self.exam_proc and self.exam_proc.poll() is None:
