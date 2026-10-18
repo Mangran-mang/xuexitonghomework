@@ -225,22 +225,37 @@ def init_browser():
 
 
 def get_api():
-    """从文件加载DeepSeek API密钥（兼容 API: / api= 等写法）"""
+    """从文件加载 API Key / 模型名 / 接口地址。
+    按前缀取值，冒号支持中英文；老文件没有「模型」「接口地址」就走预设。"""
     global api, dep
     try:
+        cfg = {}
         with open(get_resource_path("想不通账号信息.txt"), "r", encoding="utf-8-sig") as f:
             for line in f.read().splitlines():
-                if line[:4].lower() in ("api:", "api=", "api："):
-                    api = line[4:].strip()
-                    break
+                for key, prefix in (("api", "API"), ("model", "模型"), ("base_url", "接口地址")):
+                    matched = next(
+                        (
+                            line[len(prefix) + 1:].strip()
+                            for sep in (":", "：", "=")
+                            if line.startswith(prefix + sep)
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        cfg[key] = matched
+                        break
 
+        api = cfg.get("api", "")
         if not api:
             print("⚠️  未在文件中找到API密钥")
             return
 
-        # 全局只初始化一次DeepSeek
-        dep = ai_deepseek.OpenDeepSeek(api)
-        print(f"✅ DeepSeek API初始化成功")
+        model = ai_deepseek.normalize_model(cfg.get("model"))
+        base_url = ai_deepseek.normalize_base_url(cfg.get("base_url"))
+
+        # 全局只初始化一次
+        dep = ai_deepseek.OpenDeepSeek(api, model=model, base_url=base_url)
+        print(f"✅ API初始化成功｜模型 {model}｜接口 {base_url}")
 
     except FileNotFoundError:
         print("⚠️  未找到「想不通账号信息.txt」文件")

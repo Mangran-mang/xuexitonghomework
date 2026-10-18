@@ -20,6 +20,18 @@ import ai_deepseek
 # ─────────────────────────────────────────────
 question_bank: list[dict] = []
 api: str = ""
+model: str = ai_deepseek.DEFAULT_MODEL
+base_url: str = ai_deepseek.DEFAULT_BASE_URL
+
+# 配置文件里认识的字段前缀（按前缀取值，行序无关；缺项走默认值）
+CFG_FIELDS = (
+    ("zhanghao", "账号"),
+    ("mima", "密码"),
+    ("courses", "要刷的课程名"),
+    ("api", "API"),
+    ("model", "模型"),
+    ("base_url", "接口地址"),
+)
 
 
 # ─────────────────────────────────────────────
@@ -230,18 +242,37 @@ def init_browser() -> webdriver.Edge:
 # ─────────────────────────────────────────────
 # 读取账号信息
 # ─────────────────────────────────────────────
+def _config_value(line: str, prefix: str):
+    """匹配「前缀: 值」形式的一行，冒号支持中英文，另外兼容 前缀=值。"""
+    for sep in (":", "：", "="):
+        if line.startswith(prefix + sep):
+            return line[len(prefix) + 1:].strip()
+    return None
+
+
 def get_user_data() -> tuple[str, str, list[str]]:
-    with open(get_resource_path("想不通账号信息.txt"), "r", encoding="utf-8") as f:
-        lines = f.readlines()
+    """读取账号信息。按前缀取值，所以配置文件里字段顺序可以随便调，
+    老版本文件没有「模型」「接口地址」两行也能照常跑（走预设）。"""
+    cfg: dict[str, str] = {}
+    with open(get_resource_path("想不通账号信息.txt"), "r", encoding="utf-8-sig") as f:
+        for line in f.read().splitlines():
+            for key, prefix in CFG_FIELDS:
+                value = _config_value(line, prefix)
+                if value is not None:
+                    cfg[key] = value
+                    break
 
-    zhanghao = lines[1].strip()[3:]
-    mima     = lines[2].strip()[3:]
-    courses  = lines[3].strip()[7:].split(",")
-    deepseek_api = lines[4].strip()[4:]
+    zhanghao = cfg.get("zhanghao", "")
+    mima     = cfg.get("mima", "")
+    courses  = [c.strip() for c in cfg.get("courses", "").split(",") if c.strip()]
 
-    global api
-    api = deepseek_api
+    global api, model, base_url
+    api      = cfg.get("api", "")
+    model    = ai_deepseek.normalize_model(cfg.get("model"))
+    base_url = ai_deepseek.normalize_base_url(cfg.get("base_url"))
+
     print(f"待刷课程：{courses}")
+    print(f"模型：{model}｜接口地址：{base_url}")
     return zhanghao, mima, courses
 
 
@@ -489,9 +520,9 @@ def get_homework(driver):
 # ─────────────────────────────────────────────
 def finish_homework(driver):
     if not api:
-        raise Exception("未找到 DeepSeek 的 API Key")
+        raise Exception("未找到 API Key，请先在配置面板里填写或写进 想不通账号信息.txt")
 
-    dep = ai_deepseek.OpenDeepSeek(api)
+    dep = ai_deepseek.OpenDeepSeek(api, model=model, base_url=base_url)
     answer_list: list[str] = dep.dialogue(question_bank)
     question_bank.clear()
 

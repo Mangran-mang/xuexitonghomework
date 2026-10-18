@@ -6,6 +6,8 @@ binaries = []
 hiddenimports = []
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+# 面板要读 ai_deepseek.PRESETS 里的预设，不显式打包进去就会走本地兜底表
+hiddenimports += ['ai_deepseek']
 
 
 a = Analysis(

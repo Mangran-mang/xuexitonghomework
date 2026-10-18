@@ -43,13 +43,34 @@ CONFIG_FILE = "想不通账号信息.txt"
 HW_SCRIPT = "想不通一键刷作业.py"
 EXAM_SCRIPT = "想不通刷当前考试.py"
 
-# 主脚本按行号取第 2~5 行（账号/密码/课程/API），行顺序不能变
+# 模型名 / 接口地址的预设从 ai_deepseek 读，避免两处各写一份；读不到就本地兜底
+try:
+    import ai_deepseek
+
+    PRESETS = ai_deepseek.PRESETS
+    DEFAULT_PRESET = ai_deepseek.DEFAULT_PRESET
+except Exception:
+    ai_deepseek = None
+    PRESETS = {
+        "DeepSeek": {
+            "base_url": "https://api.deepseek.com",
+            "model": "deepseek-flash",
+        }
+    }
+    DEFAULT_PRESET = "DeepSeek"
+
+DEFAULT_MODEL = PRESETS[DEFAULT_PRESET]["model"]
+DEFAULT_BASE_URL = PRESETS[DEFAULT_PRESET]["base_url"]
+
+# 配置文件字段顺序（新建文件时按这个顺序写）
 TEMPLATE_LINES = [
     "注：不要修改原有文字，要刷的课程之间要用英文逗号隔开",
     "账号:",
     "密码:",
     "要刷的课程名:",
     "API:",
+    "模型:",
+    "接口地址:",
     "====================================",
     "上面原有的文字一个不要改，误触的话返回一下或者手动改回去就行",
     "注意你课程名中的大小写，程序是没问题的",
@@ -63,6 +84,8 @@ FIELD_PREFIXES = [
     ("mima", "密码"),
     ("courses", "要刷的课程名"),
     ("api", "API"),
+    ("model", "模型"),
+    ("base_url", "接口地址"),
 ]
 
 # 刷考试：带调试端口的独立 Edge
@@ -82,60 +105,68 @@ EXAM_STEPS = (
 
 
 def read_config():
-    """从 txt 里读出现有配置，文件不存在返回 None。"""
+    """从 txt 里读出现有配置，文件不存在返回 None。
+    老文件没有模型/接口地址时，返回预设值（下拉框不空着）。"""
     path = os.path.join(BASE_DIR, CONFIG_FILE)
     if not os.path.exists(path):
         return None
-    cfg = {"zhanghao": "", "mima": "", "courses": "", "api": ""}
+    cfg = {key: "" for key, _ in FIELD_PREFIXES}
     with open(path, "r", encoding="utf-8-sig") as f:
         for line in f.read().splitlines():
             for key, prefix in FIELD_PREFIXES:
                 if line.startswith(prefix + ":") or line.startswith(prefix + "："):
                     cfg[key] = line[len(prefix) + 1:].strip()
+                    break
+    cfg["model"] = cfg["model"] or DEFAULT_MODEL
+    cfg["base_url"] = cfg["base_url"] or DEFAULT_BASE_URL
     return cfg
 
 
-def write_config(zhanghao: str, mima: str, courses: str, api: str):
-    """写回 txt：已有文件只替换对应前缀的行，其余文字原样保留；没有则用模板新建。"""
+def write_config(zhanghao: str, mima: str, courses: str, api: str,
+                 model: str = "", base_url: str = ""):
+    """写回 txt：已有文件只替换对应前缀的行，其余文字原样保留；没有则用模板新建。
+    老文件缺少「模型」「接口地址」两行时，自动补在最后一个配置行后面。"""
     path = os.path.join(BASE_DIR, CONFIG_FILE)
     values = {
-        "账号": f"账号:{zhanghao}",
-        "密码": f"密码:{mima}",
-        "要刷的课程名": f"要刷的课程名:{courses}",
-        "API": f"API:{api}",
+        "账号": zhanghao,
+        "密码": mima,
+        "要刷的课程名": courses,
+        "API": api,
+        "模型": model or DEFAULT_MODEL,
+        "接口地址": base_url or DEFAULT_BASE_URL,
     }
 
-    original_lines = None
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8-sig") as f:
-            original_lines = f.read().splitlines()
-
-    if original_lines and all(
-        any(
-            line.startswith(prefix + ":") or line.startswith(prefix + "：")
-            for line in original_lines
-        )
-        for _, prefix in FIELD_PREFIXES
-    ):
-        replaced = set()
-        new_lines = []
-        for line in original_lines:
-            hit = None
-            for _, prefix in FIELD_PREFIXES:
-                if prefix not in replaced and (
-                    line.startswith(prefix + ":") or line.startswith(prefix + "：")
-                ):
-                    hit = prefix
-                    break
-            if hit:
-                new_lines.append(values[hit])
-                replaced.add(hit)
-            else:
-                new_lines.append(line)
+            lines = f.read().splitlines()
     else:
-        new_lines = list(TEMPLATE_LINES)
-        for i, (_, prefix) in enumerate(FIELD_PREFIXES):
-            new_lines[i + 1] = values[prefix]
+        lines = list(TEMPLATE_LINES)
+
+    new_lines, replaced, last_cfg_idx = [], set(), -1
+    for line in lines:
+        hit = next(
+            (
+                prefix for _, prefix in FIELD_PREFIXES
+                if prefix not in replaced
+                and (
+                    line.startswith(prefix + ":") or line.startswith(prefix + "：")
+                )
+            ),
+            None,
+        )
+        if hit:
+            new_lines.append(f"{hit}:{values[hit]}")
+            replaced.add(hit)
+            last_cfg_idx = len(new_lines) - 1
+        else:
+            new_lines.append(line)
+
+    missing = [prefix for _, prefix in FIELD_PREFIXES if prefix not in replaced]
+    if missing:
+        if last_cfg_idx < 0:
+            last_cfg_idx = 0
+        for offset, prefix in enumerate(missing):
+            new_lines.insert(last_cfg_idx + 1 + offset, f"{prefix}:{values[prefix]}")
 
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(new_lines) + "\n")
@@ -151,8 +182,8 @@ class App(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         self.title("学习通一键刷作业 · 配置面板")
-        self.geometry("720x860")
-        self.minsize(640, 780)
+        self.geometry("720x930")
+        self.minsize(640, 820)
 
         self.hw_proc = None
         self.exam_proc = None
@@ -190,25 +221,67 @@ class App(ctk.CTk):
             text_color="#c9975c",
         ).pack(anchor="w", pady=(6, 0))
 
-        # API Key（两个功能共用）
+        # API Key + 模型名 + 接口地址（两个功能共用）
         api_frame = ctk.CTkFrame(self)
         api_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=8)
         api_frame.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(api_frame, text="API Key", font=("Microsoft YaHei UI", 13, "bold")).grid(
-            row=0, column=0, padx=(14, 6), pady=12
-        )
+
+        ctk.CTkLabel(
+            api_frame, text="API Key", font=("Microsoft YaHei UI", 13, "bold")
+        ).grid(row=0, column=0, padx=(14, 6), pady=(12, 6), sticky="w")
         self.api_entry = ctk.CTkEntry(
             api_frame, placeholder_text="sk-...", show="•", height=36
         )
-        self.api_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=12)
+        self.api_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(12, 6))
         self.api_switch = ctk.CTkSwitch(
             api_frame, text="显示", width=64, command=self._toggle_api
         )
-        self.api_switch.grid(row=0, column=2, padx=(0, 8))
+        self.api_switch.grid(row=0, column=2, padx=(0, 8), pady=(12, 6))
         self.test_btn = ctk.CTkButton(
             api_frame, text="测试", width=64, height=32, command=self._test_api
         )
-        self.test_btn.grid(row=0, column=3, padx=(0, 14))
+        self.test_btn.grid(row=0, column=3, padx=(0, 14), pady=(12, 6))
+
+        # 预设：选一次就把模型名和接口地址填好，再手动改也行
+        ctk.CTkLabel(api_frame, text="预设").grid(
+            row=1, column=0, padx=(14, 6), pady=6, sticky="w"
+        )
+        self.preset_combo = ctk.CTkComboBox(
+            api_frame,
+            values=list(PRESETS.keys()),
+            width=170,
+            height=32,
+            state="readonly",
+            command=self._apply_preset,
+        )
+        self.preset_combo.set(DEFAULT_PRESET)
+        self.preset_combo.grid(row=1, column=1, sticky="w", padx=(0, 10), pady=6)
+        ctk.CTkLabel(
+            api_frame,
+            text="换其他 OpenAI 兼容服务时，直接改下面两栏即可",
+            font=("Microsoft YaHei UI", 11),
+            text_color="gray60",
+        ).grid(row=1, column=2, columnspan=2, sticky="w", padx=(0, 14), pady=6)
+
+        ctk.CTkLabel(api_frame, text="模型").grid(
+            row=2, column=0, padx=(14, 6), pady=6, sticky="w"
+        )
+        self.model_entry = ctk.CTkEntry(
+            api_frame, placeholder_text=DEFAULT_MODEL, height=34
+        )
+        self.model_entry.grid(
+            row=2, column=1, columnspan=3, sticky="ew", padx=(0, 14), pady=6
+        )
+
+        ctk.CTkLabel(api_frame, text="接口地址").grid(
+            row=3, column=0, padx=(14, 6), pady=(6, 12), sticky="w"
+        )
+        self.url_entry = ctk.CTkEntry(
+            api_frame, placeholder_text=DEFAULT_BASE_URL, height=34
+        )
+        self.url_entry.grid(
+            row=3, column=1, columnspan=3, sticky="ew", padx=(0, 14), pady=(6, 12)
+        )
 
         # 两个功能页签
         self.tabview = ctk.CTkTabview(self)
@@ -373,6 +446,17 @@ class App(ctk.CTk):
     def _toggle_api(self):
         self.api_entry.configure(show="" if self.api_switch.get() else "•")
 
+    def _apply_preset(self, name: str):
+        """选中预设后把模型名和接口地址填进输入框（仍可手动改）。"""
+        preset = PRESETS.get(name)
+        if not preset:
+            return
+        self.model_entry.delete(0, "end")
+        self.model_entry.insert(0, preset["model"])
+        self.url_entry.delete(0, "end")
+        self.url_entry.insert(0, preset["base_url"])
+        self._set_status(f"已套用预设：{name}")
+
     def _poll_log(self):
         try:
             while True:
@@ -410,6 +494,8 @@ class App(ctk.CTk):
         self.account_entry.insert(0, cfg["zhanghao"])
         self.password_entry.insert(0, cfg["mima"])
         self.api_entry.insert(0, cfg["api"])
+        self.model_entry.insert(0, cfg["model"])
+        self.url_entry.insert(0, cfg["base_url"])
         for name in cfg["courses"].split(","):
             name = name.strip()
             if name:
@@ -420,16 +506,20 @@ class App(ctk.CTk):
     def _collect_fields(self):
         courses = self.course_box.get("1.0", "end").replace("，", ",")
         names = [line.strip() for line in courses.splitlines() if line.strip()]
+        model = self.model_entry.get().strip() or DEFAULT_MODEL
+        base_url = (self.url_entry.get().strip() or DEFAULT_BASE_URL).rstrip("/")
         return (
             self.account_entry.get().strip(),
             self.password_entry.get().strip(),
             ",".join(names),
             self.api_entry.get().strip(),
+            model,
+            base_url,
             len(names),
         )
 
     def _save_config(self, mode: str = "hw") -> bool:
-        zhanghao, mima, courses, api, course_count = self._collect_fields()
+        zhanghao, mima, courses, api, model, base_url, course_count = self._collect_fields()
         if mode == "hw":
             if not zhanghao or not mima or not api:
                 messagebox.showwarning("信息不完整", "账号、密码、API Key 都不能为空。")
@@ -442,8 +532,10 @@ class App(ctk.CTk):
             if not api:
                 messagebox.showwarning("缺少 API Key", "刷考试至少需要填写 API Key。")
                 return False
-        write_config(zhanghao, mima, courses, api)
-        self._append_to(self.hw_log, f"已保存：账号 {zhanghao}，课程 [{courses}]")
+        write_config(zhanghao, mima, courses, api, model, base_url)
+        self._append_to(
+            self.hw_log, f"已保存：账号 {zhanghao}，课程 [{courses}]\n模型 {model}｜接口 {base_url}"
+        )
         self._set_status("✅ 已保存到 想不通账号信息.txt")
         return True
 
@@ -453,24 +545,31 @@ class App(ctk.CTk):
         if not api:
             messagebox.showwarning("缺少 API Key", "请先填写 API Key。")
             return
+        model = self.model_entry.get().strip() or DEFAULT_MODEL
+        base_url = (self.url_entry.get().strip() or DEFAULT_BASE_URL).rstrip("/")
         self.test_btn.configure(state="disabled", text="测试中")
 
         def work():
             ok, msg = False, ""
             try:
-                from openai import OpenAI
+                if ai_deepseek is not None:
+                    text = ai_deepseek.OpenDeepSeek(
+                        api, model=model, base_url=base_url
+                    ).ping()
+                else:  # 极端情况：模块没打进包里，直接用 openai 兜底
+                    from openai import OpenAI
 
-                client = OpenAI(api_key=api, base_url="https://api.deepseek.com")
-                resp = client.chat.completions.create(
-                    model="deepseek-chat",
-                    max_tokens=8,
-                    timeout=20,
-                    messages=[{"role": "user", "content": "请只回复：OK"}],
-                )
-                text = (resp.choices[0].message.content or "").strip()
-                ok, msg = True, f"API 可用，模型回复：{text}"
+                    client = OpenAI(api_key=api, base_url=base_url)
+                    resp = client.chat.completions.create(
+                        model=model,
+                        max_tokens=8,
+                        timeout=20,
+                        messages=[{"role": "user", "content": "请只回复：OK"}],
+                    )
+                    text = (resp.choices[0].message.content or "").strip()
+                ok, msg = True, f"{model} 可用，模型回复：{text}"
             except Exception as e:
-                msg = f"API 测试失败：{e}"
+                msg = f"{model} 测试失败：{e}"
             self.log_queue.put(("api_result", (ok, msg)))
 
         threading.Thread(target=work, daemon=True).start()

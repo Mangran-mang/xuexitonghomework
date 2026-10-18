@@ -1,25 +1,72 @@
+"""AI 答题客户端。
+
+模型名和接口地址不再写死：
+- 用户可以在「想不通账号信息.txt」里填「模型:」「接口地址:」两行，配置面板也能改；
+- 没填就回落到下面的 PRESETS 里 DEFAULT_PRESET 指定的预设。
+
+换别的 OpenAI 兼容服务（硅基流动、智谱、月之暗面等）时，只要对方兼容
+OpenAI 的 /chat/completions 接口，改这两项就能直接用，不用动代码。
+"""
+
 from openai import OpenAI
 
 # 所有题型共用的提示语（作业和考试脚本都走这个前缀）
 Q_TIP = "判断题只需要回答对错,填空题直接回答填什么,单选题和多选题只用回复正确选项,简答题请回答120字以内的答案。所有答案不要回答多余信息"
 
+# ─────────────────────────────────────────────
+# 供应商预设：新增一家只在这里加一条，配置面板的「预设」下拉框
+# 会自动读到这张表（面板 import 本模块）。缺省项即用户不填时使用的值。
+#
+# 2026-10-18 实测（api.deepseek.com）：deepseek-flash / deepseek-chat 可用；
+# 传 deepseek-v4.1-flash 会被拒（400：supported model names are
+# deepseek-flash, deepseek-v4-pro）——「V4.1-Flash」是产品名，不是 API 的 model id。
+# 以后换模型只改这里或配置面板里的「模型」输入框，不用动代码。
+# ─────────────────────────────────────────────
+PRESETS = {
+    "DeepSeek": {
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+    },
+}
+DEFAULT_PRESET = "DeepSeek"
+
+DEFAULT_BASE_URL = PRESETS[DEFAULT_PRESET]["base_url"]
+DEFAULT_MODEL = PRESETS[DEFAULT_PRESET]["model"]
+
+
+def normalize_model(model: str | None) -> str:
+    """模型名去首尾空格，空值回落到默认预设。"""
+    model = (model or "").strip()
+    return model or DEFAULT_MODEL
+
+
+def normalize_base_url(base_url: str | None) -> str:
+    """接口地址去空格、去掉末尾多余的斜杠，空值回落到默认预设。"""
+    base_url = (base_url or "").strip()
+    return base_url.rstrip("/") if base_url else DEFAULT_BASE_URL
+
 
 class OpenDeepSeek:
-    DEEPSEEK_BASE_URL = "https://api.deepseek.com"  # DeepSeek 兼容 OpenAI 的接口地址
+    # 保留这两个类属性：老代码（或打包后的旧脚本）直接引用时不会炸
+    DEEPSEEK_BASE_URL = DEFAULT_BASE_URL
+    DEEPSEEK_MODEL = DEFAULT_MODEL
 
-    def __init__(self, api_key):
-        self.api_key = api_key
+    def __init__(self, api_key, model=None, base_url=None):
+        self.api_key = (api_key or "").strip()
+        self.model = normalize_model(model)
+        self.base_url = normalize_base_url(base_url)
 
         self.client = OpenAI(
-            api_key=self.api_key,  # 用 DeepSeek 的 API Key
-            base_url=self.DEEPSEEK_BASE_URL  # 用 DeepSeek 的兼容接口地址
+            api_key=self.api_key,
+            base_url=self.base_url,  # 兼容 OpenAI 接口的服务地址
         )
+        print(f"🤖 使用模型：{self.model}｜接口地址：{self.base_url}")
 
     def ask_deepseek(self, question):
         for attempt in range(2):
             try:
                 response = self.client.chat.completions.create(
-                    model="deepseek-v4-flash",
+                    model=self.model,
                     messages=[{"role": "user", "content": question}],
                     temperature=0.2,  # 随机性（0-2）
                     max_tokens=4000  # 最大回答长度（留足推理空间，太小会返回空内容）
@@ -34,6 +81,16 @@ class OpenDeepSeek:
                     return f"调用失败：{str(e)}"
                 print(f"（调用失败，重试一次：{str(e)[:80]}）")
         return ""
+
+    def ping(self, prompt="请只回复：OK", max_tokens=8, timeout=20):
+        """连通性测试：返回模型回复文本，连不上就直接抛异常（给配置面板用）。"""
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=max_tokens,
+            timeout=timeout,
+        )
+        return (response.choices[0].message.content or "").strip()
 
     def ask_one(self, question):
         """回答单道题，question 格式：{"title": 题干, "options": 选项(str/list)或 None}"""
@@ -50,6 +107,6 @@ class OpenDeepSeek:
         print("题库题数:", len(question_bank))
         for question in question_bank:
             answer = self.ask_one(question)
-            print("DeepSeek：", answer)
+            print("AI：", answer)
             answer_list.append(answer)
         return answer_list
