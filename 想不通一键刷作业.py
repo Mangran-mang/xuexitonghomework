@@ -50,30 +50,57 @@ class FileFinishException(Exception):
 
 
 # ─────────────────────────────────────────────
-# 同时输出到终端和日志文件
+# 同时输出到终端/管道和日志文件
+# 每写一次就 flush：日志才不会攒成一块，配置面板也能逐行看到进度
 # ─────────────────────────────────────────────
+def _pick_terminal():
+    """拿一个能用的输出流。
+
+    console=False 打包后 sys.stdout 可能是 None，但配置面板启动子进程时
+    fd 1 是管道，把它 dup 出来照样能实时回传。
+    """
+    stream = sys.stdout
+    if stream is None:
+        try:
+            stream = os.fdopen(
+                os.dup(1), "w", encoding="utf-8", errors="replace", buffering=1
+            )
+        except OSError:
+            return None
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    except Exception:
+        pass
+    return stream
+
+
 class TeeOutput:
     def __init__(self, file_name: str):
-        self.terminal = sys.stdout
-        self.log = open(file_name, "w", encoding="utf-8")
+        self.terminal = _pick_terminal()
+        self.log = open(file_name, "w", encoding="utf-8", buffering=1)  # 行缓冲
 
     def write(self, message: str):
-        if self.terminal:
-            self.terminal.write(message)
-        if self.log:
-            self.log.write(message)
+        for stream in (self.terminal, self.log):
+            if stream is None:
+                continue
+            try:
+                stream.write(message)
+                stream.flush()
+            except Exception:
+                pass
 
     def flush(self):
-        if self.log:
-            self.log.flush()
+        for stream in (self.terminal, self.log):
+            if stream is None:
+                continue
+            try:
+                stream.flush()
+            except Exception:
+                pass
 
+    def isatty(self) -> bool:
+        return False
 
-# 打包成 exe 后直接双击/控制台运行时，stdout 可能是 GBK 编码，
-# 打印 emoji 会直接崩；强制重配为 UTF-8（对窗口模式等异常流做容错）
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
 
 sys.stdout = TeeOutput("输出日志.txt")
 
@@ -482,7 +509,7 @@ def get_homework(driver):
 
     for section in type_sections:
         section_type = section.find_element(By.XPATH, "./h2").text
-        print(f"收集题型：{section_type}")
+        before = len(homework)
 
         has_options = any(t in section_type for t in ["单选题", "多选题"])
 
@@ -496,6 +523,8 @@ def get_homework(driver):
                     homework.append({"title": title, "options": None})
             except Exception:
                 pass
+
+        print(f"收集题型：{section_type} → {len(homework) - before} 题")
 
     if not homework:
         print("未找到题目")
@@ -523,15 +552,17 @@ def finish_homework(driver):
         raise Exception("未找到 API Key，请先在配置面板里填写或写进 想不通账号信息.txt")
 
     dep = ai_deepseek.OpenDeepSeek(api, model=model, base_url=base_url)
+    total_q = len(question_bank)
     answer_list: list[str] = dep.dialogue(question_bank)
     question_bank.clear()
 
     type_sections = driver.find_elements(By.XPATH, '//*[@id="submitForm"]/div')
+    filled = 0
 
     for section in type_sections:
         section_type = section.find_element(By.XPATH, "./h2").text
-        print(f"填写题型：{section_type}")
         items = section.find_elements(By.XPATH, "./div")
+        print(f"开始填写：{section_type}")
 
         for item in items:
             # 只处理有 h3 的真正题目 div，跳过分数标注等多余 div，
@@ -544,6 +575,13 @@ def finish_homework(driver):
             if not answer_list:
                 print("警告：答案列表已耗尽，跳过剩余题目")
                 break
+
+            filled += 1
+            try:
+                preview = item.find_element(By.XPATH, "./h3").text.replace("\n", "")[:26]
+            except Exception:
+                preview = ""
+            print(f"[填写 {filled}/{total_q}] {section_type}：{preview}")
 
             if "单选题" in section_type:
                 _fill_single_choice(driver, item, answer_list)

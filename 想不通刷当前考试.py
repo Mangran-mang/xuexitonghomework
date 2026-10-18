@@ -34,35 +34,55 @@ if "--limit" in sys.argv:
 PREVIEW_URL_MARK = "/exam/preview"
 
 
-# 输出日志类（修复flush方法）
+def _pick_terminal():
+    """拿一个能用的输出流。
+
+    console=False 打包后 sys.stdout 可能是 None，但配置面板启动子进程时
+    fd 1 是管道，把它 dup 出来照样能实时回传。
+    """
+    stream = sys.stdout
+    if stream is None:
+        try:
+            stream = os.fdopen(
+                os.dup(1), "w", encoding="utf-8", errors="replace", buffering=1
+            )
+        except OSError:
+            return None
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    except Exception:
+        pass
+    return stream
+
+
+# 输出日志类：每写一次都 flush，面板才能实时看到进度
 class PrintToFile:
     def __init__(self, file_name):
-        self.terminal = sys.stdout
-        self.log = open(file_name, "w", encoding="utf-8")
+        self.terminal = _pick_terminal()
+        self.log = open(file_name, "w", encoding="utf-8", buffering=1)
 
     def write(self, message):
-        if self.terminal is not None:
-            self.terminal.write(message)
-        if self.log is not None:
-            self.log.write(message)
-            self.log.flush()  # 立即写入日志
-
-    def flush(self):
-        if self.terminal is not None:
+        for stream in (self.terminal, self.log):
+            if stream is None:
+                continue
             try:
-                self.terminal.flush()
+                stream.write(message)
+                stream.flush()
             except Exception:
                 pass
-        if self.log is not None:
-            self.log.flush()
 
+    def flush(self):
+        for stream in (self.terminal, self.log):
+            if stream is None:
+                continue
+            try:
+                stream.flush()
+            except Exception:
+                pass
 
-# 打包成 exe 后直接双击/控制台运行时，stdout 可能是 GBK 编码，
-# 打印 emoji 会直接崩；强制重配为 UTF-8（对窗口模式等异常流做容错）
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
+    def isatty(self):
+        return False
+
 
 sys.stdout = PrintToFile("输出日志.txt")
 
@@ -814,6 +834,7 @@ def get_all_titles(driver):
                         "options": [opt.text.strip() for opt in
                                     option_elements] if option_elements else None}
 
+                    print(f"📝 第{total_questions}题（{len(option_elements)} 个选项）：{title_content[:40]}")
                     finish_work(driver, homework, option_elements, q)
 
                 except Exception as e:

@@ -630,8 +630,9 @@ class App(ctk.CTk):
             return None
 
         try:
+            # -u：强制不缓冲，否则脚本的输会攒成一块，日志区看不到进度
             proc = subprocess.Popen(
-                cmd + [script] + list(extra_args),
+                cmd + ["-u", script] + list(extra_args),
                 cwd=os.path.dirname(script),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -651,6 +652,11 @@ class App(ctk.CTk):
         return proc
 
     def _reader(self, proc, kind: str):
+        if proc.stdout is None:
+            self.log_queue.put((kind, "⚠ 子进程没有输出流，无法显示进度"))
+            proc.wait()
+            self.log_queue.put((kind + "_end", proc.returncode))
+            return
         try:
             for line in iter(proc.stdout.readline, ""):
                 self.log_queue.put((kind, line.rstrip("\r\n")))

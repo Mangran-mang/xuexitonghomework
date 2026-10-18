@@ -10,6 +10,8 @@ OpenAI 的 /chat/completions 接口，改这两项就能直接用，不用动代
 
 from openai import OpenAI
 
+import time
+
 # 所有题型共用的提示语（作业和考试脚本都走这个前缀）
 Q_TIP = "判断题只需要回答对错,填空题直接回答填什么,单选题和多选题只用回复正确选项,简答题请回答120字以内的答案。所有答案不要回答多余信息"
 
@@ -104,9 +106,21 @@ class OpenDeepSeek:
 
     def dialogue(self, question_bank):
         answer_list = []
-        print("题库题数:", len(question_bank))
-        for question in question_bank:
+        total = len(question_bank)
+        print(f"题库题数：{total}")
+
+        for index, question in enumerate(question_bank, 1):
+            title = (question.get("title") or "").replace("\n", " ")
+            # 先报进度再请求：答题要等几秒，用户得知道卡在哪一题
+            print(f"[{index}/{total}] 正在请求模型：{title[:30]}")
+            started = time.time()
             answer = self.ask_one(question)
-            print("AI：", answer)
+            cost = time.time() - started
+
+            # 答案里可能有换行，日志按行读，压成一行免得面板里错位
+            shown = " ".join(str(answer).split())
+            print(f"[{index}/{total}] ✅ {shown[:60]}（{cost:.1f}s）")
             answer_list.append(answer)
+
+        print(f"答题完成，共 {total} 题，开始填写到页面")
         return answer_list
