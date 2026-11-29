@@ -6,7 +6,9 @@
 # 打包产物与二进制（成品 zip 走 GitHub Releases，不进仓库）
 __pycache__/
 build/
+build_old_*/
 dist/
+dist_old_*/
 成品包/
 driver/
 *.zip
